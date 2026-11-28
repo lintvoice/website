@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tomllib
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -455,8 +456,30 @@ def build(out, strict=False, rules_dir=None, check_assets=None):
     return out
 
 
-# A script written in the page itself (not a file, not a block of data).
-INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)(?![^>]*\btype=\"application/)[^>]*>(.*?)</script>", re.S)
+class InlineScripts(HTMLParser):
+    """The scripts written in a page itself (not a file, not a block of data), each one's exact text: read as a
+    browser reads the page, whatever the spelling of the tags."""
+
+    def __init__(self, html):
+        super().__init__(convert_charrefs=False)
+        self.found, self._text = [], None
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            given = dict(attrs)
+            data = (given.get("type") or "").lower().startswith("application/")
+            self._text = None if "src" in given or data else []
+
+    def handle_data(self, data):
+        if self._text is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "script" and self._text is not None:
+            self.found.append("".join(self._text))
+            self._text = None
 
 
 def headers(out):
@@ -468,7 +491,7 @@ def headers(out):
     someone managed to inject into a page would not run. 'wasm-unsafe-eval' is for the schema check, which runs
     libxml2 compiled to WebAssembly; nothing else is loosened (no 'unsafe-inline', no 'unsafe-eval'). data: images
     are the icons the style sheets carry."""
-    scripts = {s for page in out.rglob("*.html") for s in INLINE_SCRIPT.findall(page.read_text(encoding="utf-8"))}
+    scripts = {s for page in out.rglob("*.html") for s in InlineScripts(page.read_text(encoding="utf-8")).found}
     digests = sorted(base64.b64encode(hashlib.sha256(s.encode("utf-8")).digest()).decode("ascii") for s in scripts)
     policy = "; ".join(
         [

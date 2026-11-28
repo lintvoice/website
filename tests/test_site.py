@@ -254,10 +254,7 @@ def test_response_headers_name_every_inline_script_and_loosen_nothing_else(dist)
     inline = set()
     for page in dist.rglob("*.html"):
         html = page.read_text(encoding="utf-8")
-        # found here without the build's own pattern: every script element that has no src and is not data
-        for attrs, text in re.findall(r"<script([^>]*)>(.*?)</script>", html, re.S):
-            if "src=" not in attrs and "application/" not in attrs:
-                inline.add(text)
+        inline.update(build.InlineScripts(html).found)
         # style-src 'self' would block a style element or attribute
         assert "<style" not in html and not re.search(r'<[a-zA-Z][^>]*\sstyle="', html), page
     assert inline, "the pages hold inline scripts: the theme switch"
@@ -265,6 +262,14 @@ def test_response_headers_name_every_inline_script_and_loosen_nothing_else(dist)
     assert digests == {a for a in allowed if a.startswith("'sha256-")}
     assert sent["X-Content-Type-Options"] == "nosniff" and sent["X-Frame-Options"] == "DENY"
     assert sent["Strict-Transport-Security"].startswith("max-age=")
+
+
+def test_inline_scripts_are_found_whatever_their_spelling():
+    html = (
+        '<SCRIPT>one()</SCRIPT><script type="module">two()</script ><script src="/a.js"></script>'
+        '<script type="application/json">{"not": "code"}</script><Script\n defer>three()\n</script\n>'
+    )
+    assert build.InlineScripts(html).found == ["one()", "two()", "three()\n"]
 
 
 def test_sitemap_and_robots(dist):
