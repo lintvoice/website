@@ -4,11 +4,13 @@
 //
 // Two limits keep the page responsive. SaxonJS needs the DOM, so the rules run in the page itself, and their time
 // grows faster than the invoice: at most MAX_LINES lines (300 lines take about 1.3 to 2 s on a desktop browser).
-// A PDF's attached files are inflated by our own stream, stopped at MAX_ATTACHMENT_BYTES, before pdf.js reads
-// them, so that a small PDF cannot unfold into gigabytes.
+// A PDF's streams are inflated by our own stream, stopped at a limit, before pdf.js reads the file, so that a small
+// PDF cannot unfold into gigabytes (pdf-guard.mjs). And one text of an XML file is at most MAX_TEXT_BYTES long, the
+// limit of the command-line tool's XML reader.
 import { validateXML, memoryPages } from "./vendor/index-browser.mjs";
 import * as pdfjs from "./vendor/pdf.min.mjs";
 import { computation, read } from "./invoice.mjs";
+import { MAX_ATTACHMENT_BYTES, MAX_STREAM_BYTES, oversizedStream } from "./pdf-guard.mjs";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.mjs", import.meta.url).href;
 
@@ -40,7 +42,7 @@ const DOCTYPE_REFUSED =
   "declares a DOCTYPE: e-invoices never do, and lintvoice refuses it so that no file can make it read other files or reach the network";
 const LAYER_ORDER = { en16931: 0, "factur-x": 1, "br-fr": 2, "extended-ctc-fr": 3, xsd: 4 };
 export const MAX_LINES = 300;
-export const MAX_ATTACHMENT_BYTES = 5_000_000; // about 14 times a 300-line invoice
+export const MAX_TEXT_BYTES = 10_000_000; // libxml2's limit for one text, which lintvoice's command line reads XML with
 
 class NotAnInvoice extends Error {
   constructor(code, message) {
@@ -49,53 +51,17 @@ class NotAnInvoice extends Error {
   }
 }
 
-// Each stream of the PDF that declares itself an attached file (/Type /EmbeddedFile), inflated as a stream and
-// stopped past the limit. A stream objects cannot sit inside an object stream, so its dictionary is in clear.
-async function guardAttachments(bytes) {
-  const text = new TextDecoder("latin1").decode(bytes);
-  const objects = /\d+\s+\d+\s+obj\s*<<([\s\S]*?)>>\s*stream\r?\n/g;
-  for (let m; (m = objects.exec(text)); ) {
-    const dict = m[1];
-    if (!/\/Type\s*\/EmbeddedFile\b/.test(dict)) continue;
-    // The stream's bytes: its /Length when the PDF gives it as a number, else up to "endstream" without the line end
-    // before it. Those extra bytes matter: Firefox stops inflating at once on input after the end of the data.
-    const start = m.index + m[0].length;
-    const length = [...dict.matchAll(/\/Length\s+(\d+)(\s+\d+\s+R)?/g)].at(-1);
-    let end;
-    if (length && !length[2]) end = Math.min(start + Number(length[1]), bytes.length);
-    else {
-      end = text.indexOf("endstream", start);
-      if (end === -1) end = bytes.length;
-      while (end > start && (bytes[end - 1] === 0x0a || bytes[end - 1] === 0x0d)) end--;
-    }
-    const data = bytes.subarray(start, end);
-    let size = 0;
-    if (/\/FlateDecode\b/.test(dict)) {
-      const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
-      try {
-        for (let r; !(r = await reader.read()).done; ) {
-          size += r.value.length;
-          if (size > MAX_ATTACHMENT_BYTES) break;
-        }
-      } catch {
-        // a damaged stream: pdf.js will say the PDF cannot be read
-      } finally {
-        reader.cancel().catch(() => {});
-      }
-    } else {
-      size = data.length;
-    }
-    if (size > MAX_ATTACHMENT_BYTES)
-      throw new NotAnInvoice("attachment-too-large", `an attached file is larger than ${MAX_ATTACHMENT_BYTES / 1e6} MB once decompressed`);
-  }
-}
-
 const base = new URL(".", import.meta.url);
 let manifest;
 
 export async function xmlFromPdf(bytes) {
-  await guardAttachments(bytes);
+  const over = await oversizedStream(bytes);
+  if (over === "attached")
+    throw new NotAnInvoice("attachment-too-large", `an attached file is larger than ${MAX_ATTACHMENT_BYTES / 1e6} MB once decompressed`);
+  if (over)
+    throw new NotAnInvoice("pdf-unreadable", `cannot read this PDF (a stream is larger than ${MAX_STREAM_BYTES / 1e6} MB once decompressed)`);
   // pdf.js 6 lists attachments as a Map (id -> {filename, ...}) and reads a content only when asked.
+  let found;
   try {
     const pdf = await pdfjs.getDocument({ data: bytes, isEvalSupported: false }).promise;
     const byName = new Map();
@@ -103,10 +69,14 @@ export async function xmlFromPdf(bytes) {
     const names = [...byName.keys()];
     const name = EMBEDDED_NAMES.find((n) => names.includes(n)) || names.find((n) => n.toLowerCase().endsWith(".xml"));
     if (!name) return null;
-    return { xml: new Uint8Array(await pdf.getAttachmentContent(byName.get(name))), name };
+    found = { xml: new Uint8Array(await pdf.getAttachmentContent(byName.get(name))), name };
   } catch (e) {
     throw new NotAnInvoice("pdf-unreadable", `cannot read this PDF (${e.message})`);
   }
+  // An attached file that did not declare itself one passed the guard under the larger limit: the same limit here.
+  if (found.xml.length > MAX_ATTACHMENT_BYTES)
+    throw new NotAnInvoice("attachment-too-large", `an attached file is larger than ${MAX_ATTACHMENT_BYTES / 1e6} MB once decompressed`);
+  return found;
 }
 
 function profileOf(spec) {
@@ -132,6 +102,16 @@ export async function load(name, bytes) {
     source = `PDF (${found.name})`;
   }
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.slice(3);
+  // Refused before parsing, as the CLI does (its XML reader's limit): one text, between two tags, longer than
+  // MAX_TEXT_BYTES. The rules read values, and their time grows with a value's length.
+  for (let from = 0; from < bytes.length; ) {
+    const lt = bytes.indexOf(0x3c, from);
+    if ((lt === -1 ? bytes.length : lt) - from > MAX_TEXT_BYTES)
+      throw new NotAnInvoice("not-well-formed", `not well-formed XML (a text is longer than ${MAX_TEXT_BYTES} bytes)`);
+    const gt = lt === -1 ? -1 : bytes.indexOf(0x3e, lt);
+    if (gt === -1) break;
+    from = gt + 1;
+  }
   const text = new TextDecoder().decode(bytes);
   // Refused before parsing, as the CLI does: a DOCTYPE in the prolog (before the root element) is never parsed, so
   // its entities are never expanded (billion laughs) and its DTD never fetched.
