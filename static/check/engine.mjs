@@ -7,6 +7,7 @@
 // A PDF's streams are inflated by our own stream, stopped at a limit, before pdf.js reads the file, so that a small
 // PDF cannot unfold into gigabytes (pdf-guard.mjs). And one text of an XML file is at most MAX_TEXT_BYTES long, the
 // limit of the command-line tool's XML reader.
+import { decodeXml, UnknownEncoding } from "./xml-text.mjs";
 import { validateXML, memoryPages } from "./vendor/index-browser.mjs";
 import * as pdfjs from "./vendor/pdf.min.mjs";
 import { computation, read } from "./invoice.mjs";
@@ -101,7 +102,6 @@ export async function load(name, bytes) {
     bytes = found.xml;
     source = `PDF (${found.name})`;
   }
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.slice(3);
   // Refused before parsing, as the CLI does (its XML reader's limit): one text, between two tags, longer than
   // MAX_TEXT_BYTES. The rules read values, and their time grows with a value's length.
   for (let from = 0; from < bytes.length; ) {
@@ -112,7 +112,14 @@ export async function load(name, bytes) {
     if (gt === -1) break;
     from = gt + 1;
   }
-  const text = new TextDecoder().decode(bytes);
+  // Read in the encoding the file declares, as the CLI does; a name no browser knows makes the file unreadable.
+  let text;
+  try {
+    text = decodeXml(bytes).text;
+  } catch (e) {
+    if (!(e instanceof UnknownEncoding)) throw e;
+    throw new NotAnInvoice("not-well-formed", `not well-formed XML (unknown encoding ${e.message})`);
+  }
   // Refused before parsing, as the CLI does: a DOCTYPE in the prolog (before the root element) is never parsed, so
   // its entities are never expanded (billion laughs) and its DTD never fetched.
   const prolog = text.slice(0, text.search(/<[A-Za-z_]/) === -1 ? text.length : text.search(/<[A-Za-z_]/));
