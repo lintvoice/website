@@ -20,6 +20,26 @@ const code = (s) => s.toUpperCase().replace(/[\s_\-.]/g, "");
 const words = (s) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 let entries = [];
+let known = new Set(); // every rule code of the index, in its forgiving form
+
+// The rule codes a query names, wherever they stand: "[BR-CO-15]-Invoice total…", "BR-FR-12 :", "Rejet BR-FR-12 : adresse…".
+// A code is a known prefix and its parts joined by dashes or underscores; what follows a code without a space
+// ("BR-CO-15-Invoice") is dropped part by part until a rule of the index is found.
+const CODE_IN = /(?<![A-Za-z0-9])(?:BR|UBL|CII|FX|PEPPOL)(?:[-_][A-Za-z0-9]+)+/gi;
+function named(q) {
+  const found = [];
+  for (const m of q.matchAll(CODE_IN)) {
+    const parts = m[0].split(/[-_]/);
+    for (let n = parts.length; n >= 2; n--) {
+      const c = code(parts.slice(0, n).join(""));
+      if (known.has(c)) {
+        if (!found.includes(c)) found.push(c);
+        break;
+      }
+    }
+  }
+  return found;
+}
 
 function state() {
   const u = new URLSearchParams(location.search);
@@ -49,12 +69,16 @@ async function load() {
     })),
     ...data.others.map((e) => ({ ...e, page: false, codes: [e.id, ...e.ids].map(code), t: "", b: "", w: words(`${e.message} ${e.id}`), bts: [] })),
   ];
+  known = new Set(entries.flatMap((e) => e.codes));
 }
 
 // How well an entry answers the query: an exact code first, then a code that starts with it, then words.
 function score(e, q) {
   const c = code(q);
   if (c && e.codes.includes(c)) return 1000;
+  // a pasted error line: the rules it names, and nothing else (its other words are the official message, not a search)
+  const codes = named(q);
+  if (codes.length) return e.codes.includes(codes[0]) ? 900 : codes.some((x) => e.codes.includes(x)) ? 800 : 0;
   if (/^[A-Z]{2}/.test(c) && c.length >= 3 && e.codes.some((x) => x.startsWith(c))) return 500 - Math.min(...e.codes.map((x) => x.length)) / 100;
   // a rule code ("BR-S-08", "br co") is matched as a code only, never split into words; a word like "brut" stays a word
   if (/^BR[A-Z]*\d/.test(c) || /^\s*br[\s_-]/i.test(q)) return 0;
@@ -137,7 +161,8 @@ function render() {
 }
 
 function exact(q) {
-  const c = code(q);
+  const codes = named(q);
+  const c = codes.length === 1 ? codes[0] : code(q);
   return c && entries.find((e) => e.page && e.codes.includes(c));
 }
 
