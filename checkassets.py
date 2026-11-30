@@ -78,6 +78,8 @@ NPM_FILES = {
     "xmllint-browser.mjs": "xmllint-wasm/xmllint-browser.mjs",
     "xmllint.wasm": "xmllint-wasm/xmllint.wasm",
 }
+# The versions package.json pins, so that the notices below name what the page really serves after an update.
+NPM = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["devDependencies"]
 # The EN 16931 artefacts' licence, from their repository at the pinned release (their zips do not carry it).
 EUPL = {
     "url": "https://raw.githubusercontent.com/ConnectingEurope/eInvoicing-EN16931/validation-1.3.17/LICENSE.txt",
@@ -92,13 +94,15 @@ NOTICES = [
         "name": f"EN 16931 validation artefacts {rulepacks.PACKS['en16931'].version}",
         "source": rulepacks.PACKS["en16931"].source,
         "licence": "EUPL-1.2 (licenses/EUPL-1.2.txt)",
-        "files": "sef/en16931-cii.sef.json, sef/en16931-ubl.sef.json: the release's XSLT files compiled for SaxonJS with xslt3 2.7.0",
+        "files": "sef/en16931-cii.sef.json, sef/en16931-ubl.sef.json: the release's XSLT files compiled for SaxonJS with "
+        f"xslt3 {NPM['xslt3']}",
     },
     {
         "name": f"FNFE-MPE France_RFE {FX.version}",
         "source": FX.source,
         "licence": "Apache-2.0 for the repository (licenses/France_RFE-LICENSE.txt); most of its Schematron files carry an EUPL header",
-        "files": "sef/facturx-*.sef.json, sef/br-fr-*.sef.json, sef/extended-ctc-fr.sef.json: XSLT files compiled for SaxonJS with xslt3 2.7.0; sef/*_codedb.xml and xsd/: unchanged copies of the repository's files",
+        "files": "sef/facturx-*.sef.json, sef/br-fr-*.sef.json, sef/extended-ctc-fr.sef.json: XSLT files compiled for SaxonJS "
+        f"with xslt3 {NPM['xslt3']}; sef/*_codedb.xml and xsd/: unchanged copies of the repository's files",
     },
     {
         "name": "SaxonJS 2.7, Saxonica Ltd",
@@ -107,13 +111,13 @@ NOTICES = [
         "files": "vendor/SaxonJS2.rt.js",
     },
     {
-        "name": "pdf.js 6.4.299 (npm pdfjs-dist), Mozilla",
+        "name": f"pdf.js {NPM['pdfjs-dist']} (npm pdfjs-dist), Mozilla",
         "source": "https://github.com/mozilla/pdf.js",
         "licence": "Apache-2.0 (licenses/pdf.js-LICENSE.txt)",
         "files": "vendor/pdf.min.mjs, vendor/pdf.worker.min.mjs",
     },
     {
-        "name": "xmllint-wasm 5.3.0, libxml2 compiled to WebAssembly",
+        "name": f"xmllint-wasm {NPM['xmllint-wasm']}, libxml2 compiled to WebAssembly",
         "source": "https://github.com/noppa/xmllint-wasm",
         "licence": "MIT (licenses/xmllint-wasm-COPYING.txt)",
         "files": "vendor/index-browser.mjs, vendor/xmllint-browser.mjs, vendor/xmllint.wasm",

@@ -413,6 +413,14 @@ def test_external_links_carry_the_external_mark(dist):
                 assert href.startswith("https://"), f"{path}: {href}"
 
 
+def test_the_notices_name_the_npm_versions_the_lock_file_installs():
+    """NOTICES.txt names pdf.js, xmllint-wasm and xslt3 with a version: the one package-lock.json installs."""
+    lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    text = " ".join(f"{notice['name']} {notice['files']}" for notice in checkassets.NOTICES)
+    for package, label in (("pdfjs-dist", "pdf.js"), ("xmllint-wasm", "xmllint-wasm"), ("xslt3", "xslt3")):
+        assert f"{label} {lock[f'node_modules/{package}']['version']}" in text, package
+
+
 def test_the_check_page_asks_only_for_rule_files_the_build_compiles():
     """engine.mjs names the compiled rule files it loads; checkassets.py compiles exactly those."""
     engine = (ROOT / "static/check/engine.mjs").read_text(encoding="utf-8")
